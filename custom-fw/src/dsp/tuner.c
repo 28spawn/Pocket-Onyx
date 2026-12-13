@@ -8,10 +8,10 @@
 #include "fixedpoint.h"
 
 #define TUNER_FS 44100u
-#define TUNER_DEC 4u
-#define TUNER_N 1024u
-#define TUNER_WIN 512u
-#define TUNER_MAXLAG 440u
+#define TUNER_DEC 8u
+#define TUNER_N 512u
+#define TUNER_WIN 256u
+#define TUNER_MAXLAG 220u
 #define TUNER_SLICE 12u
 #define TUNER_HOLD_BLOCKS 2756u
 #define TUNER_LEVEL_MIN 128

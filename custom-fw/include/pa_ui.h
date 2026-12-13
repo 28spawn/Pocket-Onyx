@@ -50,7 +50,7 @@ typedef enum {
     PA_UI_VIEW_STOMP_ASSIGN = 15 /* STOMP mode: pick the effect a key (VOL-, VOL+, <, >) toggles */
 } pa_ui_view_t;
 
-#define PA_TUNER_RING 2048u   /* the decimated input ring: holds a detection window while its lag slices are computed */
+#define PA_TUNER_RING 1024u   /* the decimated input ring: holds a detection window while its lag slices are computed */
 
 typedef struct {
     uint8_t  active;
@@ -81,7 +81,7 @@ typedef struct {
     int8_t   det_rsh, det_lsh;
     uint8_t  hist_n, hist_i;
     float    hist[5];
-    uint32_t det_d[442];
+    uint32_t det_d[222];
     int16_t  ring[PA_TUNER_RING];
 } pa_tuner_state_t;
 
