@@ -222,6 +222,32 @@ int main(void) {
         CHECK(abs(t.cents) <= 2, "%s cents deviation %d <= 2 cents", strings[s].name, t.cents);
     }
 
+    /* [1b] Detection work is spread across audio blocks instead of running in one callback. */
+    printf("[1b] verifying bounded per-block pitch detection work...\n");
+    {
+        pa_tuner_init(&t);
+        t.active = 1;
+        int32_t buf[PA_BLOCK_N];
+        for (int b = 0; b < 64; b++) {
+            for (int i = 0; i < PA_BLOCK_N; i++) {
+                double smp = sin(2.0 * PI * strings[0].freq * (double)(b * PA_BLOCK_N + i) / FS);
+                buf[i] = (int32_t)(smp * 0.7 * Q21);
+            }
+            pa_tuner_process_block(&t, buf, PA_BLOCK_N);
+        }
+        const uint16_t tau = t.det_tau;
+        CHECK(t.det_state == 1u && tau > 1u && tau < 440u,
+              "the detector remains in progress after its first lag slice (state %u, next lag %u)",
+              t.det_state, tau);
+        for (int i = 0; i < PA_BLOCK_N; i++) {
+            double smp = sin(2.0 * PI * strings[0].freq * (double)(64 * PA_BLOCK_N + i) / FS);
+            buf[i] = (int32_t)(smp * 0.7 * Q21);
+        }
+        pa_tuner_process_block(&t, buf, PA_BLOCK_N);
+        CHECK(t.det_state == 1u && t.det_tau == tau + 12u,
+              "one audio block advances only one lag slice (next lag %u)", t.det_tau);
+    }
+
     /* [2] Filter Attenuation at High E4 (329.6 Hz) */
     printf("[2] verifying low-pass filter cutoff (>800 Hz, NOT 300 Hz)...\n");
     {

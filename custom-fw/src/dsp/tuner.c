@@ -12,9 +12,9 @@
 #define TUNER_N 1024u
 #define TUNER_WIN 512u
 #define TUNER_MAXLAG 440u
+#define TUNER_SLICE 12u
 #define TUNER_HOLD_BLOCKS 2756u
 #define TUNER_LEVEL_MIN 128
-#define TUNER_SCALE 1023
 #define TUNER_THR_NUM 18u
 #define TUNER_THR_DEN 100u
 #define TUNER_LOG2_C0 198663
@@ -73,21 +73,15 @@ static int32_t log2_q16(uint32_t v)
     return r;
 }
 
-static uint32_t diff(const int16_t *x, unsigned tau)
+static uint32_t diff(const pa_tuner_state_t *t, uint32_t base, unsigned tau)
 {
     uint32_t s = 0u;
     for (unsigned j = 0; j < TUNER_WIN; j++) {
-        int32_t d = (int32_t)x[j] - (int32_t)x[j + tau];
-        s += (uint32_t)(d * d);
-    }
-    return s;
-}
-
-static uint32_t diff_by(const int16_t *x, unsigned tau)
-{
-    uint32_t s = 0u;
-    for (unsigned j = 0; j < TUNER_WIN; j += 2u) {
-        int32_t d = (int32_t)x[j] - (int32_t)x[j + tau];
+        int32_t a = ring_at(t, base + j);
+        int32_t b = ring_at(t, base + j + tau);
+        a = (a * (1 << t->det_lsh)) >> t->det_rsh;
+        b = (b * (1 << t->det_lsh)) >> t->det_rsh;
+        int32_t d = a - b;
         s += (uint32_t)(d * d);
     }
     return s;
@@ -109,16 +103,14 @@ static int32_t vertex_q16(uint32_t a, uint32_t b, uint32_t c)
     return v;
 }
 
-#define TUNER_LAG_MAX (TUNER_N - TUNER_WIN - 1u)
-
-static uint32_t valley_q16(const int16_t *x, unsigned centre)
+static uint32_t valley_q16(const pa_tuner_state_t *t, unsigned centre)
 {
     unsigned l = centre;
-    uint32_t d = diff(x, l), dl, dr;
+    uint32_t d = t->det_d[l], dl, dr;
     for (int step = 0; step < 6; step++) {
-        if (l < 2u || l + 1u > TUNER_LAG_MAX) return 0u;
-        dl = diff(x, l - 1u);
-        dr = diff(x, l + 1u);
+        if (l < 2u || l + 1u > TUNER_MAXLAG) return 0u;
+        dl = t->det_d[l - 1u];
+        dr = t->det_d[l + 1u];
         if (dl < d && dl <= dr) {
             l--;
             d = dl;
@@ -132,30 +124,35 @@ static uint32_t valley_q16(const int16_t *x, unsigned centre)
     return 0u;
 }
 
-static int tuner_detect(int16_t *x, uint32_t *freq_tenths, int8_t *octave,
-                        uint8_t *note_index, int8_t *cents)
+static int tuner_det_start(pa_tuner_state_t *t)
 {
-    int32_t sum = 0;
-    int32_t peak = 0;
-    for (uint32_t i = 0; i < TUNER_N; i++) sum += x[i];
-    int32_t mean = sum / (int32_t)TUNER_N;
+    const uint32_t base = (uint32_t)t->ring_w - TUNER_N;
+    int32_t peak = 1;
     for (uint32_t i = 0; i < TUNER_N; i++) {
-        int32_t v = (int32_t)x[i] - mean;
-        int32_t a = v < 0 ? -v : v;
-        if (a > peak) peak = a;
+        int32_t v = ring_at(t, base + i);
+        if (v < 0) v = -v;
+        if (v > peak) peak = v;
     }
     if (peak < TUNER_LEVEL_MIN) return 0;
+    int rsh = 0, lsh = 0;
+    while ((peak >> rsh) > 1023 && rsh < 15) rsh++;
+    while (rsh == 0 && lsh < 4 && (peak << (lsh + 1)) <= 1023) lsh++;
+    t->det_w0 = t->ring_w;
+    t->det_tau = 1u;
+    t->det_rsh = (int8_t)rsh;
+    t->det_lsh = (int8_t)lsh;
+    t->det_state = 1u;
+    return 1;
+}
 
-    int32_t s = (TUNER_SCALE << 16) / peak;
-    for (uint32_t i = 0; i < TUNER_N; i++)
-        x[i] = (int16_t)(((x[i] - mean) * s) >> 16);
-
+static int tuner_detect(pa_tuner_state_t *t, uint32_t *freq_tenths)
+{
     uint64_t cum = 0u;
     uint32_t d1 = 0u, d2 = 0u, d = 0u;
     unsigned tau, t0 = 0u;
     int hit = 0;
     for (tau = 1u; tau <= TUNER_MAXLAG; tau++) {
-        d = diff_by(x, tau);
+        d = t->det_d[tau];
         cum += d;
         if (hit && d >= d1) {
             t0 = tau - 1u;
@@ -171,10 +168,10 @@ static int tuner_detect(int16_t *x, uint32_t *freq_tenths, int8_t *octave,
 
     unsigned n = 1u;
     for (;;) {
-        unsigned nmax = (unsigned)(((uint32_t)(TUNER_LAG_MAX - 7u) << 16) / per);
+        unsigned nmax = (unsigned)(((TUNER_MAXLAG - 7u) << 16) / per);
         if (nmax <= n) break;
         unsigned m = 2u * n < nmax ? 2u * n : nmax;
-        uint32_t v = valley_q16(x, (unsigned)((m * per + 32768u) >> 16));
+        uint32_t v = valley_q16(t, (unsigned)((m * per + 32768u) >> 16));
         if (!v) break;
         per = v / m;
         n = m;
@@ -186,15 +183,29 @@ static int tuner_detect(int16_t *x, uint32_t *freq_tenths, int8_t *octave,
     int32_t c16 = (l2 * 1200) >> 12;
     int32_t note = (c16 + 800) / 1600;
     if (note > 127) return 0;
-    int32_t off = c16 - note * 1600;
 
     uint32_t fs16 = TUNER_FS << 16;
     *freq_tenths = fs16 / pf * 10u + fs16 % pf * 10u / pf;
-
-    /* Convert absolute MIDI pitch to Pocket-Onyx note/octave/cents with the selected A4 reference. */
-    const float f_hz = (float)(*freq_tenths) / 10.0f;
-    if (f_hz <= 0.0f) return 0;
     return 1;
+}
+
+static void tuner_commit(pa_tuner_state_t *t, float f_hz);
+
+static void tuner_det_slice(pa_tuner_state_t *t)
+{
+    const uint32_t base = t->det_w0 - TUNER_N;
+    unsigned tau = t->det_tau;
+    for (unsigned i = 0; i < TUNER_SLICE && tau <= TUNER_MAXLAG; i++, tau++)
+        t->det_d[tau] = diff(t, base, tau);
+    t->det_tau = (uint16_t)tau;
+    if (tau > TUNER_MAXLAG) {
+        uint32_t freq10 = 0u;
+        t->det_state = 0u;
+        if (tuner_detect(t, &freq10))
+            tuner_commit(t, (float)freq10 / 10.0f);
+        else
+            tuner_commit(t, 0.0f);
+    }
 }
 
 static void tuner_show(pa_tuner_state_t *t, float f_hz)
@@ -315,23 +326,10 @@ void pa_tuner_process_block(pa_tuner_state_t *t, int32_t *buf, int n)
     if (active_sig && t->det_state == 0u && t->ring_w >= TUNER_N &&
         t->det_new >= TUNER_N) {
         t->det_new = 0u;
-        t->det_state = 1u;
-
-        int16_t frame[TUNER_N];
-        const uint32_t base = t->ring_w - TUNER_N;
-        for (uint32_t i = 0; i < TUNER_N; i++)
-            frame[i] = (int16_t)ring_at(t, base + i);
-
-        uint32_t freq10 = 0u;
-        int8_t octave = 0;
-        uint8_t note = 0;
-        int8_t cents = 0;
-        if (tuner_detect(frame, &freq10, &octave, &note, &cents))
-            tuner_commit(t, (float)freq10 / 10.0f);
-        else
-            tuner_commit(t, 0.0f);
-        t->det_state = 0u;
+        if (!tuner_det_start(t)) tuner_commit(t, 0.0f);
     }
+    if (active_sig && t->det_state == 1u) tuner_det_slice(t);
+    else if (!active_sig) t->det_state = 0u;
 
     if (!active_sig && t->quiet_blocks > 70u && t->signal_locked) {
         if (!t->held) {
