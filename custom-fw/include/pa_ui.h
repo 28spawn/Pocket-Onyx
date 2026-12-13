@@ -71,6 +71,7 @@ typedef struct {
     uint16_t quiet_blocks;
     /* the YIN detector (src/dsp/tuner.c): the input decimated by 4 into a ring, the difference function, the last five results */
     int32_t  dec_acc;
+    int32_t  lp1, lp2;
     uint8_t  dec_n;
     uint16_t ring_w;
     uint16_t det_new;
@@ -80,7 +81,7 @@ typedef struct {
     int8_t   det_rsh, det_lsh;
     uint8_t  hist_n, hist_i;
     float    hist[5];
-    uint32_t det_d[192];
+    uint32_t det_d[442];
     int16_t  ring[PA_TUNER_RING];
 } pa_tuner_state_t;
 

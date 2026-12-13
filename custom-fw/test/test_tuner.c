@@ -332,6 +332,35 @@ int main(void) {
         CHECK(t.input_level_dots == 1, "0.05 FS produces 1 dot (got %u)", t.input_level_dots);
     }
 
+    /* [7] 5-String Bass Range (the Pendel tuner searches down to 25 Hz) */
+    printf("[7] testing 5-string bass range down to B0...\n");
+    {
+        static const struct { const char *name; double f; uint8_t note; int8_t octave; } bass[4] = {
+            { "B0", 30.8677, 11, 0 },
+            { "E1", 41.2034, 4, 1 },
+            { "A1", 55.0000, 9, 1 },
+            { "D2", 73.4162, 2, 2 }
+        };
+        int32_t buf[PA_BLOCK_N];
+        for (int s = 0; s < 4; s++) {
+            pa_tuner_init(&t);
+            t.active = 1;
+            for (int b = 0; b < 300; b++) {
+                for (int i = 0; i < PA_BLOCK_N; i++) {
+                    double smp = sin(2.0 * PI * bass[s].f * (double)(b * PA_BLOCK_N + i) / FS);
+                    buf[i] = (int32_t)(smp * 0.7 * Q21);
+                }
+                pa_tuner_process_block(&t, buf, PA_BLOCK_N);
+            }
+            printf("   Bass %s (%.1f Hz) -> %s%d cents=%+d locked=%u\n",
+                   bass[s].name, bass[s].f, k_note_names[t.note_index], t.octave,
+                   t.cents, t.signal_locked);
+            CHECK(t.signal_locked == 1 && t.note_index == bass[s].note &&
+                  t.octave == bass[s].octave && abs(t.cents) <= 5,
+                  "5-string bass %s is detected at the correct pitch", bass[s].name);
+        }
+    }
+
     run_real_tests();
 
     if (fails) {
